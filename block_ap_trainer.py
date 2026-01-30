@@ -197,11 +197,26 @@ class BlockAPTrainer:
                 if block_type == 'vision':
                     # Only vision inputs
                     pixel_values = batch['pixel_values'].to(self.device)
+                    _ = self.model.model.vision_model.to(pixel_values.device)
+
+                    # Cast to model dtype (e.g. float16)
+                    if pixel_values.dtype != self.model.dtype:
+                        pixel_values = pixel_values.to(dtype=self.model.dtype)
+                    
+                    # Handle 5D input (batch_size, num_images, channels, height, width)
+                    if pixel_values.dim() == 5:
+                        b, n, c, h, w = pixel_values.shape
+                        pixel_values = pixel_values.view(b * n, c, h, w)
+
+
                     _ = self.model.model.vision_model(pixel_values)
                 
                 elif block_type == 'connector' or block_type == 'text':
                     # Full forward pass
-                    _ = self.model(**{k: v.to(self.device) for k, v in batch.items()})
+                    inputs = {k: v.to(self.device) for k, v in batch.items()}
+                    if 'pixel_values' in inputs and inputs['pixel_values'].dtype != self.model.dtype:
+                        inputs['pixel_values'] = inputs['pixel_values'].to(dtype=self.model.dtype)
+                    _ = self.model(**inputs)
                 
                 if len(inputs_list) >= self.n_calibration_samples:
                     break

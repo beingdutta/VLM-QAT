@@ -117,10 +117,10 @@ python train_efficientqat.py \
     --output_dir ./outputs \
     --n_bits 2 \
     --group_size 64 \
-    --train_json /aokvqa/datasets/aokvqa_v1p0_train.json \
-    --train_image_dir datasets/coco/train2017 \
-    --val_json datasets/aokvqa/aokvqa_v1p0_val.json \
-    --val_image_dir datasets/coco/val2017 \
+    --train_json /home/aritrad/aokvqa/datasets/aokvqa/aokvqa_v1p0_train.json \
+    --train_image_dir /home/aritrad/aokvqa/datasets/aokvqa/datasets/coco/train2017 \
+    --val_json /home/aritrad/aokvqa/datasets/aokvqa/aokvqa_v1p0_val.json \
+    --val_image_dir /home/aritrad/aokvqa/datasets/aokvqa/datasets/coco/val2017 \
     --block_ap_samples 4096 \
     --block_ap_batch_size 2 \
     --block_ap_epochs 2 \

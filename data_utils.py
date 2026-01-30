@@ -24,7 +24,7 @@ class VQADataset(Dataset):
         image_paths: List[str],
         answers: Optional[List[str]] = None,
         processor = None,
-        max_length: int = 512,
+        max_length: int = 2048,
         is_training: bool = True
     ):
         self.questions = questions
@@ -162,7 +162,8 @@ def create_calibration_dataset(
     processor,
     n_samples: int = 4096,
     dataset_name: str = 'aokvqa',
-    data_config: Optional[Dict] = None
+    data_config: Optional[Dict] = None,
+    max_length: int = 2048
 ) -> VQADataset:
     """
     Create calibration dataset for Block-AP training.
@@ -172,6 +173,7 @@ def create_calibration_dataset(
         n_samples: Number of calibration samples
         dataset_name: Name of dataset ('aokvqa', 'redpajama', etc.)
         data_config: Configuration dict with paths
+        max_length: Maximum sequence length
         
     Returns:
         VQADataset for calibration
@@ -193,7 +195,8 @@ def create_calibration_dataset(
             image_paths=data['image_paths'],
             answers=data['answers'],
             processor=processor,
-            is_training=True
+            is_training=True,
+            max_length=max_length
         )
     
     elif dataset_name == 'redpajama':
@@ -212,7 +215,8 @@ def create_finetuning_dataset(
     train_config: Dict,
     val_config: Optional[Dict] = None,
     n_train_samples: int = 4096,
-    n_val_samples: int = 512
+    n_val_samples: int = 512,
+    max_length: int = 2048
 ) -> tuple:
     """
     Create training and validation datasets for E2E-QP.
@@ -223,6 +227,7 @@ def create_finetuning_dataset(
         val_config: Config dict for validation data
         n_train_samples: Number of training samples
         n_val_samples: Number of validation samples
+        max_length: Maximum sequence length
         
     Returns:
         (train_dataset, val_dataset)
@@ -240,7 +245,8 @@ def create_finetuning_dataset(
         image_paths=train_data['image_paths'],
         answers=train_data['answers'],
         processor=processor,
-        is_training=True
+        is_training=True,
+        max_length=max_length
     )
     
     # Validation dataset
@@ -258,7 +264,8 @@ def create_finetuning_dataset(
             image_paths=val_data['image_paths'],
             answers=val_data['answers'],
             processor=processor,
-            is_training=True
+            is_training=True,
+            max_length=max_length
         )
     
     return train_dataset, val_dataset
@@ -272,9 +279,34 @@ def collate_fn(batch):
     # Stack all tensor inputs
     collated = {}
     
-    for key in batch[0].keys():
+    keys = batch[0].keys()
+    
+    for key in keys:
         if isinstance(batch[0][key], torch.Tensor):
-            collated[key] = torch.stack([item[key] for item in batch])
+            tensors = [item[key] for item in batch]
+            
+            # Check if shapes match
+            shapes = [t.shape for t in tensors]
+            if all(s == shapes[0] for s in shapes):
+                collated[key] = torch.stack(tensors)
+            else:
+                # Handle variable size tensors (e.g. pixel_values with different num_patches)
+                # We assume the first dimension is the variable one
+                max_len = max(s[0] for s in shapes)
+                
+                padded_tensors = []
+                for t in tensors:
+                    if t.shape[0] < max_len:
+                        # Create padding
+                        pad_shape = (max_len - t.shape[0],) + t.shape[1:]
+                        # Use 0 for padding (works for pixel_values and masks usually)
+                        padding = torch.zeros(pad_shape, dtype=t.dtype, device=t.device)
+                        padded = torch.cat([t, padding], dim=0)
+                        padded_tensors.append(padded)
+                    else:
+                        padded_tensors.append(t)
+                
+                collated[key] = torch.stack(padded_tensors)
         else:
             collated[key] = [item[key] for item in batch]
     
