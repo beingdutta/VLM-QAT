@@ -78,25 +78,41 @@ class BlockAPTrainer:
                 linear_layers.append((name, module))
         return linear_layers
     
+
     def replace_linear_with_quantized(self, block, block_type: str):
-        """
-        Replace nn.Linear layers with QuantizedLinear in a block.
-        
-        Args:
-            block: The transformer block
-            block_type: 'vision', 'connector', or 'text'
-        """
+        """Replace nn.Linear layers with QuantizedLinear in a block."""
         from quantization_primitives import QuantizedLinear
         
         for name, module in block.named_children():
             if isinstance(module, nn.Linear):
+                # Find compatible group size
+                in_features = module.in_features
+                compatible_group_size = self.group_size
+                
+                if in_features % self.group_size != 0:
+                    # Try smaller group sizes
+                    for gs in [32, 16, 8, 4, 2, 1]:
+                        if in_features % gs == 0:
+                            compatible_group_size = gs
+                            logger.info(
+                                f"Using group_size={gs} for {name} "
+                                f"(in_features={in_features})"
+                            )
+                            break
+                    
+                    if in_features % compatible_group_size != 0:
+                        logger.warning(
+                            f"Skipping {name}: cannot find compatible group size"
+                        )
+                        continue
+
                 # Create quantized version
                 quant_layer = QuantizedLinear(
                     in_features=module.in_features,
                     out_features=module.out_features,
                     bias=module.bias is not None,
                     n_bits=self.n_bits,
-                    group_size=self.group_size,
+                    group_size=compatible_group_size,  # ← USE COMPATIBLE SIZE!
                     train_mode='block_ap'
                 )
                 
@@ -114,7 +130,8 @@ class BlockAPTrainer:
             elif len(list(module.children())) > 0:
                 # Recursively replace in nested modules
                 self.replace_linear_with_quantized(module, block_type)
-    
+        
+
     def compute_reconstruction_loss(
         self, 
         block, 
@@ -195,28 +212,37 @@ class BlockAPTrainer:
             for batch in tqdm(calibration_loader, desc=f"Collecting {block_name} activations"):
                 # Forward pass depends on block position
                 if block_type == 'vision':
-                    # Only vision inputs
-                    pixel_values = batch['pixel_values'].to(self.device)
-                    _ = self.model.model.vision_model.to(pixel_values.device)
-
-                    # Cast to model dtype (e.g. float16)
-                    if pixel_values.dtype != self.model.dtype:
-                        pixel_values = pixel_values.to(dtype=self.model.dtype)
+                    # Get pixel values
+                    pixel_values = batch['pixel_values']
                     
-                    # Handle 5D input (batch_size, num_images, channels, height, width)
+                    # Handle different shapes
                     if pixel_values.dim() == 5:
+                        # (batch, num_images, channels, height, width)
                         b, n, c, h, w = pixel_values.shape
                         pixel_values = pixel_values.view(b * n, c, h, w)
-
-
+                    elif pixel_values.dim() == 3:
+                        # (channels, height, width)
+                        pixel_values = pixel_values.unsqueeze(0)
+                    elif pixel_values.dim() != 4:
+                        logger.warning(f"Unexpected pixel_values shape: {pixel_values.shape}")
+                        continue
+                    
+                    # Move to device
+                    pixel_values = pixel_values.to(self.device)
+                    
+                    # Handle dtype
+                    if hasattr(self.model, 'dtype') and pixel_values.dtype != self.model.dtype:
+                        pixel_values = pixel_values.to(dtype=self.model.dtype)
+                    
+                    # Ensure vision model on device
+                    self.model.model.vision_model = self.model.model.vision_model.to(self.device)
+        
+                    # Forward pass
                     _ = self.model.model.vision_model(pixel_values)
                 
                 elif block_type == 'connector' or block_type == 'text':
                     # Full forward pass
-                    inputs = {k: v.to(self.device) for k, v in batch.items()}
-                    if 'pixel_values' in inputs and inputs['pixel_values'].dtype != self.model.dtype:
-                        inputs['pixel_values'] = inputs['pixel_values'].to(dtype=self.model.dtype)
-                    _ = self.model(**inputs)
+                    _ = self.model(**{k: v.to(self.device) for k, v in batch.items()})
                 
                 if len(inputs_list) >= self.n_calibration_samples:
                     break
